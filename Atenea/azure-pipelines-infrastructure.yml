@@ -1,0 +1,637 @@
+# ============================================================
+# PROYECTO: ATENEA
+# PIPELINE: INFRAESTRUCTURA AZURE STATIC WEB APPS
+# ============================================================
+#
+# Objetivo:
+# Administrar la infraestructura de Azure Static Web Apps
+# mediante archivos Bicep.
+#
+# Ambientes:
+# - TEST
+# - PROD
+#
+# Flujo:
+# 1. Validate
+# 2. What-If
+# 3. Aprobacion manual
+# 4. Deploy TEST o PROD
+# 5. Mostrar outputs
+#
+# IMPORTANTE:
+# Un push a GitHub NO ejecutara automaticamente Deploy.
+# El despliegue requiere una ejecucion manual y aprobacion.
+#
+# Este pipeline NO publica codigo de la aplicacion.
+# Solo administra infraestructura Azure.
+# ============================================================
+
+
+# ============================================================
+# 1. TRIGGER - INTEGRACION CONTINUA
+# ============================================================
+
+# Define cuando Azure DevOps inicia automaticamente
+# una ejecucion de la pipeline.
+trigger:
+
+  # Especifica las ramas que Azure DevOps debe observar.
+  branches:
+
+    # Solo se incluyen las ramas indicadas.
+    include:
+
+      # La rama principal del repositorio.
+      - main
+
+  # Filtra los cambios por rutas.
+  paths:
+
+    # Solo los cambios en estas rutas activan la pipeline.
+    include:
+
+      # Incluye archivos dentro de env y sus subcarpetas.
+      - env/**
+
+
+# ============================================================
+# 2. PULL REQUEST VALIDATION
+# ============================================================
+
+# Define el comportamiento para Pull Requests.
+# La compatibilidad depende del proveedor del repositorio.
+pr:
+
+  # Ramas de destino que se observaran.
+  branches:
+    include:
+
+      # Pull Requests dirigidos a main.
+      - main
+
+  # Solo se consideran cambios de infraestructura.
+  paths:
+    include:
+      - env/**
+
+
+# ============================================================
+# 3. AGENTE DE EJECUCION
+# ============================================================
+
+# Define la maquina que ejecutara las tareas.
+pool:
+
+  # Utiliza un agente Ubuntu hospedado por Microsoft.
+  # Requiere capacidad de Microsoft-hosted agents.
+  vmImage: 'ubuntu-latest'
+
+
+# ============================================================
+# 4. PARAMETROS DE LA PIPELINE
+# ============================================================
+
+# Los parametros permiten seleccionar opciones
+# al ejecutar manualmente la pipeline.
+parameters:
+
+# Parametro que indica el ambiente que se desea desplegar.
+- name: deployEnvironment
+
+  # Nombre mostrado en la interfaz de Azure DevOps.
+  displayName: 'Seleccionar ambiente de despliegue'
+
+  # Tipo de dato del parametro.
+  type: string
+
+  # Valor predeterminado.
+  # none significa que no se selecciona un despliegue.
+  default: none
+
+  # Valores permitidos.
+  values:
+
+    # No desplegar infraestructura.
+    - none
+
+    # Desplegar TEST.
+    - test
+
+    # Desplegar PROD.
+    - prod
+
+
+# ============================================================
+# 5. VARIABLES GLOBALES
+# ============================================================
+
+# Las variables se reutilizan mediante $(nombreVariable).
+variables:
+
+  # Ruta del archivo Bicep principal.
+  bicepFile: 'env/main.bicep'
+
+  # Archivo de parametros para TEST.
+  parametersFileTest: 'env/main.parameters.test.json'
+
+  # Archivo de parametros para PROD.
+  parametersFileProd: 'env/main.parameters.prod.json'
+
+  # Resource Group existente de TEST.
+  resourceGroupTest: 'RG-Athenea-Test-009'
+
+  # Resource Group de PROD.
+  # Debe confirmarse con el equipo antes de desplegar.
+  resourceGroupProd: 'rg-athenea-prod-009'
+
+  # Service Connection utilizada para TEST.
+  azureSubscriptionTest: 'SWO Tenant - TEST'
+
+  # Service Connection utilizada para PROD.
+  # Conservar el nombre exacto registrado en Azure DevOps.
+  azureSubscriptionProd: 'SWO Tenant PROd'
+
+
+# ============================================================
+# 6. STAGES
+# ============================================================
+
+# Aqui comienzan las etapas de la pipeline.
+stages:
+
+
+# ============================================================
+# STAGE 1 - VALIDATE
+# ============================================================
+
+# Esta etapa comprueba que la infraestructura sea valida.
+# No ejecuta az deployment group create.
+- stage: Validate
+
+  # Nombre visible en Azure DevOps.
+  displayName: 'Validate Bicep Infrastructure'
+
+  # Agrupa los trabajos de la etapa.
+  jobs:
+
+  # Define un trabajo de validacion.
+  - job: ValidateBicep
+
+    # Nombre visible del trabajo.
+    displayName: 'Compile and Validate Bicep'
+
+    # Lista de tareas que ejecutara el agente.
+    steps:
+
+    # Descarga el repositorio asociado a la pipeline.
+    - checkout: self
+
+    # --------------------------------------------------------
+    # TAREA 1: COMPILAR BICEP
+    # --------------------------------------------------------
+
+    # Ejecuta comandos de Azure CLI.
+    - task: AzureCLI@2
+
+      # Nombre mostrado en los logs.
+      displayName: 'Build Bicep Template'
+
+      # Configuracion de la tarea Azure CLI.
+      inputs:
+
+        # Conexion autorizada hacia Azure TEST.
+        azureSubscription: '$(azureSubscriptionTest)'
+
+        # El script se ejecutara mediante Bash.
+        scriptType: bash
+
+        # Los comandos estan escritos dentro del YAML.
+        scriptLocation: inlineScript
+
+        # El caracter | permite escribir varias lineas.
+        inlineScript: |
+
+          # Compila Bicep a una plantilla ARM.
+          # Detecta errores de sintaxis y tipos.
+          # No crea recursos en Azure.
+          az bicep build --file "$(bicepFile)"
+
+
+    # --------------------------------------------------------
+    # TAREA 2: VALIDAR TEST
+    # --------------------------------------------------------
+
+    - task: AzureCLI@2
+
+      displayName: 'Validate TEST Infrastructure'
+
+      inputs:
+
+        # Autenticacion contra Azure TEST.
+        azureSubscription: '$(azureSubscriptionTest)'
+
+        # Utiliza Bash porque el agente es Ubuntu.
+        scriptType: bash
+
+        # Ejecuta los comandos escritos a continuacion.
+        scriptLocation: inlineScript
+
+        inlineScript: |
+
+          # Valida la plantilla utilizando el Resource Group
+          # y los parametros correspondientes a TEST.
+          #
+          # Este comando no despliega la Static Web App.
+          az deployment group validate \
+            --resource-group "$(resourceGroupTest)" \
+            --template-file "$(bicepFile)" \
+            --parameters "$(parametersFileTest)"
+
+
+    # --------------------------------------------------------
+    # TAREA 3: VALIDAR PROD
+    # --------------------------------------------------------
+
+    - task: AzureCLI@2
+
+      displayName: 'Validate PROD Infrastructure'
+
+      inputs:
+
+        # Utiliza la conexion de Produccion.
+        azureSubscription: '$(azureSubscriptionProd)'
+
+        scriptType: bash
+
+        scriptLocation: inlineScript
+
+        inlineScript: |
+
+          # Valida la infraestructura de Produccion.
+          #
+          # Utiliza el mismo main.bicep.
+          # Solo cambia el archivo de parametros.
+          #
+          # No crea recursos.
+          az deployment group validate \
+            --resource-group "$(resourceGroupProd)" \
+            --template-file "$(bicepFile)" \
+            --parameters "$(parametersFileProd)"
+
+
+# ============================================================
+# STAGE 2 - WHAT-IF
+# ============================================================
+
+# What-If permite conocer los cambios previstos en Azure.
+- stage: WhatIf
+
+  displayName: 'Preview Infrastructure Changes'
+
+  # Esta etapa depende de Validate.
+  dependsOn: Validate
+
+  jobs:
+
+  - job: PreviewChanges
+
+    displayName: 'Review TEST and PROD Changes'
+
+    steps:
+
+    # Descarga los archivos Bicep y JSON.
+    - checkout: self
+
+
+    # --------------------------------------------------------
+    # TAREA 1: WHAT-IF TEST
+    # --------------------------------------------------------
+
+    - task: AzureCLI@2
+
+      displayName: 'What-If TEST'
+
+      inputs:
+
+        azureSubscription: '$(azureSubscriptionTest)'
+
+        scriptType: bash
+
+        scriptLocation: inlineScript
+
+        inlineScript: |
+
+          # Muestra los cambios que produciria el despliegue.
+          #
+          # Ejemplos:
+          # Create: recurso nuevo.
+          # Modify: recurso existente que cambiaria.
+          # Delete: recurso que se eliminaria.
+          # NoChange: recurso sin cambios.
+          #
+          # No realiza el despliegue.
+          az deployment group what-if \
+            --resource-group "$(resourceGroupTest)" \
+            --template-file "$(bicepFile)" \
+            --parameters "$(parametersFileTest)"
+
+
+    # --------------------------------------------------------
+    # TAREA 2: WHAT-IF PROD
+    # --------------------------------------------------------
+
+    - task: AzureCLI@2
+
+      displayName: 'What-If PROD'
+
+      inputs:
+
+        azureSubscription: '$(azureSubscriptionProd)'
+
+        scriptType: bash
+
+        scriptLocation: inlineScript
+
+        inlineScript: |
+
+          # Calcula los cambios previstos para Produccion.
+          #
+          # Es obligatorio revisar este resultado
+          # antes de autorizar cualquier despliegue.
+          az deployment group what-if \
+            --resource-group "$(resourceGroupProd)" \
+            --template-file "$(bicepFile)" \
+            --parameters "$(parametersFileProd)"
+
+
+# ============================================================
+# STAGE 3 - APROBACION MANUAL
+# ============================================================
+
+# Esta etapa controla el acceso al despliegue.
+- stage: Approval
+
+  displayName: 'Manual Deployment Approval'
+
+  # Solo puede evaluarse despues de What-If.
+  dependsOn: WhatIf
+
+  # Condiciones necesarias para iniciar la aprobacion.
+  condition: |
+    and(
+      succeeded(),
+      eq(variables['Build.Reason'], 'Manual'),
+      eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+      ne('${{ parameters.deployEnvironment }}', 'none')
+    )
+
+  jobs:
+
+  # Job que espera una decision humana.
+  - job: WaitForApproval
+
+    displayName: 'Wait for Deployment Approval'
+
+    # server significa que el trabajo no utiliza un agente.
+    # Es necesario para ManualValidation.
+    pool: server
+
+    # Tiempo maximo de espera del trabajo: 1440 minutos.
+    # Equivale a 24 horas.
+    timeoutInMinutes: 1440
+
+    steps:
+
+    # Tarea oficial de validacion manual.
+    - task: ManualValidation@1
+
+      # Tiempo maximo de espera de esta tarea.
+      timeoutInMinutes: 1440
+
+      inputs:
+
+        # Lista de usuarios a notificar.
+        # Vacia para no inventar destinatarios.
+        notifyUsers: ''
+
+        # Instrucciones para quien revise el despliegue.
+        instructions: |
+          Revisar los resultados de What-If.
+
+          Confirmar que existe autorizacion del equipo.
+
+          Verificar el ambiente seleccionado.
+
+          Confirmar que la Static Web App anterior
+          fue retirada manualmente cuando corresponda.
+
+          Aprobar solamente si el despliegue es seguro.
+
+        # Si se agota el tiempo, rechazar.
+        onTimeout: 'reject'
+
+
+# ============================================================
+# STAGE 4 - DEPLOY TEST
+# ============================================================
+
+# Despliega la infraestructura del ambiente TEST.
+- stage: DeployTest
+
+  displayName: 'Deploy TEST Infrastructure'
+
+  # Depende de la aprobacion manual.
+  dependsOn: Approval
+
+  # Solo se ejecuta si:
+  # 1. La aprobacion fue exitosa.
+  # 2. Se selecciono el ambiente test.
+  condition: |
+    and(
+      succeeded(),
+      eq('${{ parameters.deployEnvironment }}', 'test')
+    )
+
+  jobs:
+
+  # Deployment Job asociado a un Environment.
+  - deployment: DeployTestInfrastructure
+
+    displayName: 'Deploy Static Web App TEST'
+
+    # Environment de Azure DevOps.
+    # Puede tener aprobaciones y checks adicionales.
+    environment: 'test-infrastructure'
+
+    # Estrategia de despliegue.
+    strategy:
+
+      # Ejecutar el despliegue una vez.
+      runOnce:
+
+        deploy:
+
+          steps:
+
+          # Descargar el repositorio.
+          - checkout: self
+
+
+          # --------------------------------------------------
+          # TAREA 1: DEPLOY TEST
+          # --------------------------------------------------
+
+          - task: AzureCLI@2
+
+            displayName: 'Deploy Bicep TEST'
+
+            inputs:
+
+              azureSubscription: '$(azureSubscriptionTest)'
+
+              scriptType: bash
+
+              scriptLocation: inlineScript
+
+              inlineScript: |
+
+                # Crea o actualiza los recursos declarados
+                # en el archivo Bicep para TEST.
+                #
+                # Este comando SI modifica Azure.
+                az deployment group create \
+                  --resource-group "$(resourceGroupTest)" \
+                  --name "atenea-test-$(Build.BuildId)" \
+                  --template-file "$(bicepFile)" \
+                  --parameters "$(parametersFileTest)"
+
+
+          # --------------------------------------------------
+          # TAREA 2: MOSTRAR OUTPUTS TEST
+          # --------------------------------------------------
+
+          - task: AzureCLI@2
+
+            displayName: 'Show TEST Outputs'
+
+            inputs:
+
+              azureSubscription: '$(azureSubscriptionTest)'
+
+              scriptType: bash
+
+              scriptLocation: inlineScript
+
+              inlineScript: |
+
+                # Recupera los outputs del despliegue.
+                #
+                # Puede mostrar:
+                # - Nombre de la Static Web App.
+                # - Resource ID.
+                # - Hostname predeterminado.
+                az deployment group show \
+                  --resource-group "$(resourceGroupTest)" \
+                  --name "atenea-test-$(Build.BuildId)" \
+                  --query properties.outputs \
+                  --output json
+
+
+# ============================================================
+# STAGE 5 - DEPLOY PROD
+# ============================================================
+
+# Despliega la infraestructura de Produccion.
+- stage: DeployProd
+
+  displayName: 'Deploy PROD Infrastructure'
+
+  # Depende de la aprobacion manual.
+  dependsOn: Approval
+
+  # Solo se ejecuta si:
+  # 1. La aprobacion fue exitosa.
+  # 2. Se selecciono prod.
+  condition: |
+    and(
+      succeeded(),
+      eq('${{ parameters.deployEnvironment }}', 'prod')
+    )
+
+  jobs:
+
+  # Deployment Job de Produccion.
+  - deployment: DeployProdInfrastructure
+
+    displayName: 'Deploy Static Web App PROD'
+
+    # Environment de Produccion.
+    environment: 'production-infrastructure'
+
+    strategy:
+
+      runOnce:
+
+        deploy:
+
+          steps:
+
+          # Descargar los archivos del repositorio.
+          - checkout: self
+
+
+          # --------------------------------------------------
+          # TAREA 1: DEPLOY PROD
+          # --------------------------------------------------
+
+          - task: AzureCLI@2
+
+            displayName: 'Deploy Bicep PROD'
+
+            inputs:
+
+              azureSubscription: '$(azureSubscriptionProd)'
+
+              scriptType: bash
+
+              scriptLocation: inlineScript
+
+              inlineScript: |
+
+                # Ejecuta el despliegue real de Produccion.
+                #
+                # Utiliza el mismo main.bicep,
+                # pero con parametros de PROD.
+                #
+                # Este comando SI modifica Azure.
+                az deployment group create \
+                  --resource-group "$(resourceGroupProd)" \
+                  --name "atenea-prod-$(Build.BuildId)" \
+                  --template-file "$(bicepFile)" \
+                  --parameters "$(parametersFileProd)"
+
+
+          # --------------------------------------------------
+          # TAREA 2: MOSTRAR OUTPUTS PROD
+          # --------------------------------------------------
+
+          - task: AzureCLI@2
+
+            displayName: 'Show PROD Outputs'
+
+            inputs:
+
+              azureSubscription: '$(azureSubscriptionProd)'
+
+              scriptType: bash
+
+              scriptLocation: inlineScript
+
+              inlineScript: |
+
+                # Consulta los resultados del despliegue.
+                az deployment group show \
+                  --resource-group "$(resourceGroupProd)" \
+                  --name "atenea-prod-$(Build.BuildId)" \
+                  --query properties.outputs \
+                  --output json
